@@ -496,8 +496,8 @@ window.OPERATOR_MESH={s:1,v:[13.4347,6.2313,-11.1188,12.1906,2.7417,-11.1299,15.
     <h3>Scatter points</h3>
     <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="showSrcPatient" checked onchange="state.showSrcPatient=this.checked; update();"><span style="color:#f08">●</span> <span>Patient points (magenta)</span></label>
     <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="showSrcDevice" checked onchange="state.showSrcDevice=this.checked; update();"><span style="color:#f9b">●</span> <span>Equipment points (pink)</span></label>
-    <label>Patient grid: <span class="value" id="nAxVal">5</span> × <span id="nAxVal2">5</span> × <span class="value" id="nDpVal">4</span></label>
-    <div style="display:flex;gap:8px;align-items:center"><span class="small">lateral</span><input type="range" id="nAx" min="2" max="9" step="1" value="5" style="flex:1"><span class="small">depth</span><input type="range" id="nDp" min="3" max="8" step="1" value="4" style="flex:1"></div>
+    <label>Patient grid: <span class="value" id="nAxVal">5</span> × <span id="nAxVal2">5</span> × <span class="value" id="nDpVal">2</span></label>
+    <div style="display:flex;gap:8px;align-items:center"><span class="small">lateral</span><input type="range" id="nAx" min="2" max="9" step="1" value="5" style="flex:1"><span class="small">depth</span><input type="range" id="nDp" min="1" max="8" step="1" value="2" style="flex:1"></div>
     <label>Equipment grid: <span class="value" id="nDevXYVal">5</span> × <span class="value" id="nDevXYVal2">5</span> × <span class="value" id="nDevZVal">3</span></label>
     <div style="display:flex;gap:8px;align-items:center"><span class="small">lateral</span><input type="range" id="nDevXY" min="2" max="9" step="1" value="5" style="flex:1"><span class="small">layers</span><input type="range" id="nDevZ" min="1" max="5" step="1" value="3" style="flex:1"></div>
     <div class="small" id="srcCount" style="margin:4px 0;color:#c8d2e0;line-height:1.5"></div>
@@ -571,7 +571,7 @@ const STATE = {
   beam: null,               // computed spectrum/beam properties (set in init)
   muWaterAuto: true,        // if true, μ_water auto-tracks beam quality
   fx: 30, fy: 30,           // 実測条件: 照射野 30x30
-  nAxial: 5, nDepth: 4,      // patient scatter-point grid (calibrated with 5 × 5 × 4); v93: adjustable in Scatter
+  nAxial: 5, nDepth: 2,      // patient scatter-point grid (v120: calibrated with 5 × 5 × 2, depth = equal parts of each ray's body chord); v93: adjustable in Scatter
   nDevXY: 5, nDevZ: 3,       // v93: equipment scatter-point grid (tabletop / FPD lateral n×n, tabletop & collimator layers); calibrated with 5 / 3
   showSrcPatient: true, showSrcDevice: true,   // v93: scatter-point markers in the 3D view
   cut3D: 0.05,               // 3D voxel display cutoff (µSv/s)
@@ -724,7 +724,7 @@ let SCAT_FIT_A = -0.0784, SCAT_FIT_B = -0.4683, SCAT_FIT_C = 0.6613;   // v13 ke
 // Fitted jointly to all 372 patient-present readings (PA 30×30 / 15×15, arm side,
 // CRA30, RAO30) with the exit build-up SCAT_MS_A = 1. Cross-check: fitted without
 // CRA30 it predicts CRA30 with logRMS 0.26 (v78: 0.43); without RAO30, RAO30 0.29 (0.36).
-let PAT_K_A = -0.4093, PAT_K_B = 0.6800, PAT_K_C = 0.7064, PAT_K_BX = -1.6062, PAT_K_CX = 0.3156;   // v92 refit together with the tabletop side frame (TABLE_FRAME_*)
+let PAT_K_A = -0.4112, PAT_K_B = 0.5231, PAT_K_C = 0.5474, PAT_K_BX = -1.4002, PAT_K_CX = 0.4739;   // v120 refit with the chord-based 5 × 5 × 2 scatter points, device field held fixed (v119: -0.4093, 0.6800, 0.7064, -1.6062, 0.3156)
 let SCAT_MS_A = 1.0;          // multiple-scatter buildup slope (v79 refit with the factorised kernel)
 // Compton-scattered photon energy (keV) at scattering angle with cos = c.
 function comptonEout(E, c) {
@@ -2466,6 +2466,19 @@ function rayPathLength(p0, p1, parts) {
   return total;
 }
 
+// v118: axis-aligned box enclosing a list of body parts (null = unknown type → no pre-filter)
+function partsBBox(parts) {
+  if (!parts.length) return null;
+  const b = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity], pad = 1;
+  const add = (x, y, z, r) => { b[0]=Math.min(b[0],x-r); b[1]=Math.max(b[1],x+r); b[2]=Math.min(b[2],y-r); b[3]=Math.max(b[3],y+r); b[4]=Math.min(b[4],z-r); b[5]=Math.max(b[5],z+r); };
+  for (const q of parts) {
+    if (q.type === 'sphere') add(q.c.x, q.c.y, q.c.z, q.r + pad);
+    else if (q.type === 'ellipsoid') add(q.c.x, q.c.y, q.c.z, Math.max(q.a, q.b, q.cc) + pad);
+    else if (q.type === 'cylinder') { add(q.p1.x, q.p1.y, q.p1.z, q.r + pad); add(q.p2.x, q.p2.y, q.p2.z, q.r + pad); }
+    else return null;
+  }
+  return b;
+}
 function rayTissuePath(p0, p1, parts, excludeName, defaultMu) {
   // Returns the optical depth Σ μ_i·ℓ_i along the segment p0→p1 through `parts`.
   // Each part may carry its own `mu`; otherwise `defaultMu` is used.
@@ -2474,6 +2487,15 @@ function rayTissuePath(p0, p1, parts, excludeName, defaultMu) {
   if (len < 1e-3) return 0;
   const u = V.mul(dir, 1/len);
   const dMu = (defaultMu != null) ? defaultMu : 0.18;
+  // v118: exact pre-filter — a ray that misses the bounding box of all the parts
+  // cannot cross any of them (saves most of the operator-shadow cost on the 2D maps)
+  if (parts._bb === undefined) parts._bb = partsBBox(parts);
+  const bb = parts._bb;
+  if (bb) { let t0 = 0, t1 = len;
+    for (const [o, d, lo, hi] of [[p0.x, u.x, bb[0], bb[1]], [p0.y, u.y, bb[2], bb[3]], [p0.z, u.z, bb[4], bb[5]]]) {
+      if (Math.abs(d) < 1e-12) { if (o < lo || o > hi) return 0; continue; }
+      let a = (lo - o)/d, b = (hi - o)/d; if (a > b) { const tmp = a; a = b; b = tmp; }
+      if (a > t0) t0 = a; if (b < t1) t1 = b; if (t0 > t1) return 0; } }
   let total = 0;
   for (const part of parts) {
     if (excludeName && part.name === excludeName) continue;
@@ -2583,34 +2605,30 @@ function makeScatterSources(state) {
       const ray = V.unit(V.sub(detPt, focal));
       const wHeel = heelPrimary(ray, beamDir, aHat);   // anode heel across the field
       let rayHit = false;
-      let inside = 0;                       // how many depth samples of this ray sit in the body
-      for (let k=0; k<M; k++) {
-        const fk = M>1 ? k/(M-1) : 0;
-        // depth sample range −10..+12 cm — patient torso lies slightly above
-        // the isocenter (back rests on table), so an asymmetric sweep populates
-        // all M depth layers with sources inside the body.
-        const tDepth = -10 + 22*fk;     // along beam axis from focal
-        // Convert axis-distance to ray length: t = (axisDist + focal-iso) / cos(θ)
-        // For small fields the angle is small; approximate ray param along beam.
-        const t = (focalDist(state) + tDepth) / V.dot(ray, beamDir);
-        const pos = V.add(focal, V.mul(ray, t));
-        if (!isInsideAnyPart(pos, pParts)) continue;
-        rayHit = true;
-        inside++;
-        // Primary attenuation along the beam: entrance is at tDepth=-10
-        // (tube side), exit at tDepth=+12 (FPD side).  dpath = distance the
-        // primary photon has travelled inside the patient before scattering.
-        const dpath = Math.max(0, tDepth + 10);
+      let inside = 0;
+      // v120: M depth samples per ray, evenly spaced inside the body chord
+      // (entry→exit of this ray). The point count is N×N×M regardless of body thickness.
+      let t0 = Infinity, t1 = -Infinity;
+      for (const part of pParts) { const tt = intersectPart(focal, ray, part); if (!tt) continue; if (tt[1] <= 0) continue; t0 = Math.min(t0, Math.max(0, tt[0])); t1 = Math.max(t1, tt[1]); }
+      let chord = 0;
+      if (isFinite(t0) && t1 > t0) {
+        chord = t1 - t0;
         const primaryMu = state.phantom ? (state.phantomMu != null ? state.phantomMu : state.muWater) : state.muWater;
-        const primaryWeight = Math.exp(-primaryMu * dpath) * wHeel;
-        sources.push({ pos, weight: primaryWeight });
+        for (let k=0; k<M; k++) {
+          const t = t0 + chord * (k + 0.5) / M;
+          const pos = V.add(focal, V.mul(ray, t));
+          if (!isInsideAnyPart(pos, pParts)) continue;
+          rayHit = true; inside++;
+          const dpath = t - t0;
+          sources.push({ pos, weight: Math.exp(-primaryMu * dpath) * wHeel });
+        }
       }
       if (rayHit) rayHits++;
       // Primary transmitted past the patient along this ray. Rays that miss the
       // patient pass unattenuated (T=1). This is what actually irradiates the
       // tabletop and, beyond it, the detector — so it is what drives their scatter.
       const muP = state.phantom ? (state.phantomMu != null ? state.phantomMu : state.muWater) : state.muWater;
-      transSum += wHeel * Math.exp(-muP * inside * dStep);
+      transSum += wHeel * Math.exp(-muP * (inside>0 ? chord : 0));
       heelSum  += wHeel;
     }
   }
@@ -4137,6 +4155,21 @@ function renderHeatmap2D(ctx, W, H, plane, sliceVal, state, axesOverride) {
     parts = state.absorption ? [...patientBodyParts(state), ...operatorBodyParts(state).map(flipY)]
                              : Object.assign(operatorBodyParts(state).map(flipY), { opOnly: true });
   }
+  // v119: fast, soft operator shadow (display only). Instead of tracing every one of
+  // the ~177 scatter sources through the operator, the shadow is traced from a few
+  // (≤ 9) sources spread over the irradiated volume and averaged with their weights.
+  // Because the source is extended, the shadow gets a soft penumbra: body-shaped
+  // close to the operator, increasingly blurred further away (like the real thing).
+  let opShade = null, opOrig = null;
+  if (parts && parts.opOnly) {
+    opShade = parts; parts = null;
+    let src = sources.filter(q => q.kind !== 'device'); if (!src.length) src = sources;
+    const K = Math.min(9, src.length), step = src.length / K; opOrig = [];
+    for (let k = 0; k < K; k++) { const q = src[Math.floor((k + 0.5) * step)]; opOrig.push({ pos: q.pos, w: Math.max(q.weight || 1, 1e-9) }); }
+  }
+  const opTrans = (pt) => { let a = 0, w = 0;
+    for (const o of opOrig) { a += o.w * Math.exp(-rayTissuePath(o.pos, pt, opShade, null, state.muWater)); w += o.w; }
+    return w > 0 ? a / w : 1; };
   const shield = buildShield(state, center);
   // Bed (× 0.9 transmission per crossing) and C-arm (fully blocking).
   const bedParts     = tableBodyParts(state);
@@ -4166,11 +4199,25 @@ function renderHeatmap2D(ctx, W, H, plane, sliceVal, state, axesOverride) {
   if (state.showScatter !== false && LIVE_DRAG && _hc && _hc.W === W && _hc.H === H) {
     img.data.set(_hc.data);
   } else if (state.showScatter !== false) {
+  // v119: operator transmission on the map grid, then softened with a small blur
+  // (≈ 10 cm) so the shadow fades out smoothly instead of cutting a body outline.
+  let opT = null;
+  if (opShade) {
+    opT = new Float32Array(Q*Q);
+    for (let i=0; i<Q; i++) { const wa = xMin + (i+0.5)*(xMax-xMin)/Q;
+      for (let j=0; j<Q; j++) { const wb = yMin + (j+0.5)*(yMax-yMin)/Q; opT[i*Q+j] = opTrans(makePoint(wa,wb)); } }
+    const R = 3, tmp = new Float32Array(Q*Q);
+    for (let pass=0; pass<2; pass++) {
+      for (let i=0; i<Q; i++) for (let j=0; j<Q; j++) { let a=0,n=0; for (let d=-R; d<=R; d++){ const ii=i+d; if (ii<0||ii>=Q) continue; a+=opT[ii*Q+j]; n++; } tmp[i*Q+j]=a/n; }
+      for (let i=0; i<Q; i++) for (let j=0; j<Q; j++) { let a=0,n=0; for (let d=-R; d<=R; d++){ const jj=j+d; if (jj<0||jj>=Q) continue; a+=tmp[i*Q+jj]; n++; } opT[i*Q+j]=a/n; } }
+  }
   for (let i=0; i<Q; i++) {
     const wa = xMin + (i+0.5)*(xMax-xMin)/Q;
     for (let j=0; j<Q; j++) {
       const wb = yMin + (j+0.5)*(yMax-yMin)/Q;
-      const dose = scatterDoseAt(makePoint(wa,wb), sources, beamDir, state, parts, shield, null, bedParts, carmParts, curtainParts);
+      const _pt = makePoint(wa,wb);
+      let dose = scatterDoseAt(_pt, sources, beamDir, state, parts, shield, null, bedParts, carmParts, curtainParts);
+      if (opT && dose > 0) dose *= opT[i*Q+j];
       let r, g, b, al = 210;
       if (relMode()) {
         // low-dose outskirts fade out to the dark background instead of a blue wash
@@ -7962,7 +8009,7 @@ function updateLive() {
   });
 }
 function resetSrcGrid() {
-  state.nAxial = 5; state.nDepth = 4; state.nDevXY = 5; state.nDevZ = 3;
+  state.nAxial = 5; state.nDepth = 2; state.nDevXY = 5; state.nDevZ = 3;
   syncSliders(); update();
 }
 // v93: scatter-point counts and the time of the last full update (Scatter tab)
@@ -8455,7 +8502,7 @@ function validRatioColor(ratio, alpha) {
   return 'rgba(' + r + ',' + g + ',' + b + ',' + (alpha != null ? alpha : 1) + ')';
 }
 const CAL_KVS = [60, 80, 100];
-const CAL_SSCAT = { 60: 18.0285, 80: 18.8442, 100: 19.0271 };   // v63 refit (radiolucent upstream tabletop, column shadow incl. upper block & leakage); v62 was {60:22.41,80:22.99,100:23.27}
+const CAL_SSCAT = { 60: 18.3028, 80: 18.8442, 100: 19.0933 };   // v120: refit with the chord-based 5 × 5 × 2 scatter points (device constants rescaled so the absolute device field is unchanged); v119 was {60:18.0285,80:18.8442,100:19.0271}
 //  previous note:   // patient scatter (v13: re-fitted with the new kernel; v11 was {23.06,22.63,22.43})
 function interpKV(map, kV){
   const ks=CAL_KVS.filter(k=>isFinite(map[k]));
@@ -8486,17 +8533,17 @@ function calScatterFactor(){ const f=interpKV(CAL_SSCAT, state.kV); return (f&&i
 // unchanged by that recalibration.
 // v13: device terms re-fitted against the 135 tube-survey readings AFTER the new
 // angular kernel (the kernel multiplies the device sources too, so it had to be).
-let CAL_DEV_COL = { 60: 0.3715, 80: 0.4232, 100: 0.4874 };   // v63 refit (radiolucent upstream tabletop, column shadow incl. upper block & leakage); v62 was {60:0.3977,80:0.3948,100:0.4209}
+let CAL_DEV_COL = { 60: 0.3659, 80: 0.4232, 100: 0.4857 };   // v63 refit (radiolucent upstream tabletop, column shadow incl. upper block & leakage); v62 was {60:0.3977,80:0.3948,100:0.4209}
 //  previous note:   // collimator / tube exit
-let CAL_DEV_FPD = { 60: 0.5602, 80: 0.3531, 100: 0.2712 };   // v63 refit (radiolucent upstream tabletop, column shadow incl. upper block & leakage); v62 was {60:0.3872,80:0.271,100:0.2242}
+let CAL_DEV_FPD = { 60: 0.5518, 80: 0.3531, 100: 0.2703 };   // v63 refit (radiolucent upstream tabletop, column shadow incl. upper block & leakage); v62 was {60:0.3872,80:0.271,100:0.2242}
 //  previous note:   // detector (FPD) backscatter
 // Per-kV leakage scale from the same joint fit (old model was within 15%).
-const CAL_LEAK  = { 60: 0.8852, 80: 1.0238, 100: 0.9703 };   // v63 refit (radiolucent upstream tabletop, column shadow incl. upper block & leakage); v62 was {60:0.8622,80:1.0191,100:0.9776}
+const CAL_LEAK  = { 60: 0.8719, 80: 1.0238, 100: 0.9669 };   // v63 refit (radiolucent upstream tabletop, column shadow incl. upper block & leakage); v62 was {60:0.8622,80:1.0191,100:0.9776}
 //  previous note:
 
 // Tabletop (bed) scatter — the beam crosses the 6 cm tabletop just below the
 // isocentre. This is the dominant scatterer of the phantom-less field.
-const CAL_TABLE = { 60: 0.3275, 80: 0.2521, 100: 0.2097 };   // v63 refit (radiolucent upstream tabletop, column shadow incl. upper block & leakage); v62 was {60:0.5143,80:0.3619,100:0.2821}
+const CAL_TABLE = { 60: 0.3226, 80: 0.2521, 100: 0.209 };   // v63 refit (radiolucent upstream tabletop, column shadow incl. upper block & leakage); v62 was {60:0.5143,80:0.3619,100:0.2821}
 //  previous note:     // tabletop (bed) scatter (v11: x g(kV))
 
 
